@@ -22,7 +22,15 @@ const elements = {
   detailDate: document.getElementById("detailDate"),
   detailAlbum: document.getElementById("detailAlbum"),
   detailDescription: document.getElementById("detailDescription"),
-  detailLyrics: document.getElementById("detailLyrics"),
+  favoriteBtn: document.getElementById("favoriteButton"),
+  tabAll: document.getElementById("tabAll"),
+  tabFavorites: document.getElementById("tabFavorites"),
+  favCount: document.getElementById("favCount"),
+  lyricsDrawer: document.getElementById("lyricsDrawer"),
+  lyricsToggle: document.getElementById("lyricsToggle"),
+  lyricsBody: document.getElementById("lyricsBody"),
+  lyricsScroll: document.getElementById("lyricsScroll"),
+  lyricsLines: document.getElementById("lyricsLines"),
   play: document.getElementById("playButton"),
   previous: document.getElementById("previousButton"),
   next: document.getElementById("nextButton"),
@@ -64,6 +72,13 @@ let demoStartedAt = 0;
 let demoPausedAt = 0;
 let demoRafId = 0;
 
+const FAVORITES_KEY = "reprodap_favorites";
+let favorites = loadFavorites();
+let libraryFilter = "all"; // "all" | "favorites"
+let isLyricsOpen = false;
+let parsedLyrics = [];
+let activeLyricIndex = -1;
+
 const metadataCache = new Map();
 
 // ------------------------------------------------------------------
@@ -77,6 +92,7 @@ function boot() {
   buildSparkles();
 
   elements.count.textContent = playlist.length;
+  updateFavoritesCount();
   setupMediaSession();
   setupKeyboardShortcuts();
   registerServiceWorker();
@@ -265,13 +281,95 @@ function getTrack(index = currentIndex) {
 }
 
 // ------------------------------------------------------------------
+// Favoritos (persistencia en dispositivo via localStorage)
+// ------------------------------------------------------------------
+function getTrackKey(track) {
+  return String(track.src || track.title || track.id || "").trim();
+}
+
+function loadFavorites() {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    if (!raw) return new Set();
+    const list = JSON.parse(raw);
+    return new Set(Array.isArray(list) ? list : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveFavorites() {
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favorites]));
+  } catch {
+    // storage lleno o deshabilitado
+  }
+}
+
+function isFavorite(track = getTrack()) {
+  return favorites.has(getTrackKey(track));
+}
+
+function updateFavoritesCount() {
+  if (!elements.favCount) return;
+  const count = playlist.reduce((acc, item, idx) => {
+    return acc + (isFavorite(normalizeTrack(item, idx)) ? 1 : 0);
+  }, 0);
+  elements.favCount.textContent = count;
+}
+
+function updateFavoriteButton(track = getTrack()) {
+  if (!elements.favoriteBtn) return;
+  const fav = isFavorite(track);
+  elements.favoriteBtn.classList.toggle("is-favorite", fav);
+  elements.favoriteBtn.setAttribute("aria-pressed", String(fav));
+  elements.favoriteBtn.title = fav ? "Quitar de favoritos" : "Añadir a favoritos";
+  elements.favoriteBtn.setAttribute("aria-label", fav ? "Quitar de favoritos" : "Añadir a favoritos");
+}
+
+function toggleFavoriteCurrent() {
+  const track = getTrack();
+  const key = getTrackKey(track);
+  if (!key) return;
+
+  if (favorites.has(key)) {
+    favorites.delete(key);
+  } else {
+    favorites.add(key);
+  }
+
+  saveFavorites();
+  updateFavoriteButton(track);
+  updateFavoritesCount();
+  renderLibrary();
+  setActiveCards();
+}
+
+// ------------------------------------------------------------------
 // Biblioteca
 // ------------------------------------------------------------------
 function renderLibrary() {
   elements.library.innerHTML = "";
   const fragment = document.createDocumentFragment();
+  const normalized = playlist.map(normalizeTrack);
 
-  playlist.map(normalizeTrack).forEach((track, index) => {
+  const visibleEntries = normalized
+    .map((track, index) => ({ track, index }))
+    .filter(({ track }) => libraryFilter === "all" || isFavorite(track));
+
+  if (libraryFilter === "favorites" && visibleEntries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "library-empty";
+    empty.innerHTML = `
+      <strong>Aún no tienes favoritos</strong>
+      Pulsa la estrella arriba a la derecha del reproductor para guardar tus canciones aquí.
+    `;
+    elements.library.appendChild(empty);
+    return;
+  }
+
+  visibleEntries.forEach(({ track, index }) => {
+    const fav = isFavorite(track);
     const button = document.createElement("button");
     button.className = "song-card";
     button.type = "button";
@@ -283,6 +381,7 @@ function renderLibrary() {
         <span class="song-card-title">
           <strong>${escapeHtml(track.title)}</strong>
           ${track.nuevo ? '<em class="new-badge">Nuevo</em>' : ""}
+          ${fav ? '<svg class="song-card-fav" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.9 5.88 6.49.94-4.7 4.58 1.11 6.47L12 17.3l-5.8 3.07 1.11-6.47-4.7-4.58 6.49-.94z"/></svg>' : ""}
         </span>
         <span class="song-card-artist">${escapeHtml(track.artist)}</span>
       </span>
@@ -291,6 +390,7 @@ function renderLibrary() {
   });
 
   elements.library.appendChild(fragment);
+  setActiveCards();
 }
 
 function updateLibraryCard(index) {
@@ -424,8 +524,133 @@ function renderDetails(track) {
   elements.detailDate.textContent = track.date;
   elements.detailAlbum.textContent = track.album;
   elements.detailDescription.textContent = track.description;
-  elements.detailLyrics.textContent = track.lyrics;
+  updateFavoriteButton(track);
+  renderLyrics(track);
   updateMediaSession(track);
+}
+
+// ------------------------------------------------------------------
+// Letra desplegable estilo Spotify (con LRC o avance proporcional)
+// ------------------------------------------------------------------
+function parseLyricsText(raw) {
+  const text = String(raw || "").trim();
+  if (!text || text.toLowerCase() === "sin letra.") return [];
+
+  const lines = text.split(/\r?\n/);
+  const lrcRegex = /^\s*\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$/;
+  const hasLrc = lines.some((l) => lrcRegex.test(l));
+
+  if (hasLrc) {
+    const result = [];
+    for (const line of lines) {
+      const m = line.match(lrcRegex);
+      if (!m) continue;
+      const mins = Number(m[1]);
+      const secs = Number(m[2]);
+      const ms = m[3] ? Number(m[3].padEnd(3, "0")) / 1000 : 0;
+      const content = m[4].trim();
+      if (!content) continue;
+      result.push({ text: content, time: mins * 60 + secs + ms, isSection: false, isLrc: true });
+    }
+    return result;
+  }
+
+  // Sin marcas LRC: limpiamos líneas vacías y detectamos secciones [Estribillo] / (Verse 1)
+  const result = [];
+  for (const rawLine of lines) {
+    const content = rawLine.trim();
+    if (!content) continue;
+    const isSection =
+      (content.startsWith("[") && content.endsWith("]") && content.length <= 36) ||
+      (content.startsWith("(") && content.endsWith(")") && content.length <= 36 && /verse|verso|coro|estribillo|chorus|bridge|puente|intro|outro/i.test(content));
+    result.push({ text: content, time: null, isSection, isLrc: false });
+  }
+  return result;
+}
+
+function renderLyrics(track) {
+  if (!elements.lyricsLines) return;
+  parsedLyrics = parseLyricsText(track.lyrics);
+  activeLyricIndex = -1;
+
+  if (!parsedLyrics.length) {
+    elements.lyricsLines.innerHTML = `<p class="lyric-empty">Esta canción no tiene letra disponible.</p>`;
+    return;
+  }
+
+  elements.lyricsLines.innerHTML = parsedLyrics
+    .map((line, i) => {
+      if (line.isSection) {
+        return `<div class="lyric-line is-section" data-lyric-index="${i}">${escapeHtml(line.text)}</div>`;
+      }
+      return `<button type="button" class="lyric-line" data-lyric-index="${i}">${escapeHtml(line.text)}</button>`;
+    })
+    .join("");
+
+  if (elements.lyricsScroll) elements.lyricsScroll.scrollTop = 0;
+}
+
+function getLyricTargetIndex(currentTime, duration) {
+  if (!parsedLyrics.length || !duration || duration <= 0) return -1;
+
+  if (parsedLyrics[0].isLrc) {
+    let idx = -1;
+    for (let i = 0; i < parsedLyrics.length; i += 1) {
+      if (currentTime >= parsedLyrics[i].time) idx = i;
+      else break;
+    }
+    return idx;
+  }
+
+  // Avance proporcional suave entre líneas cantables
+  const singableIndices = [];
+  for (let i = 0; i < parsedLyrics.length; i += 1) {
+    if (!parsedLyrics[i].isSection) singableIndices.push(i);
+  }
+  if (!singableIndices.length) return -1;
+
+  const progress = Math.max(0, Math.min(0.9999, currentTime / duration));
+  const pos = Math.floor(progress * singableIndices.length);
+  return singableIndices[pos];
+}
+
+function syncLyricsHighlight(currentTime, duration, forceScroll = false) {
+  if (!isLyricsOpen || document.hidden || !parsedLyrics.length || !elements.lyricsLines) return;
+
+  const nextIdx = getLyricTargetIndex(currentTime, duration);
+  if (nextIdx === activeLyricIndex && !forceScroll) return;
+
+  activeLyricIndex = nextIdx;
+  const nodes = elements.lyricsLines.children;
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (node.classList.contains("is-section")) continue;
+    node.classList.toggle("is-active", i === nextIdx);
+    node.classList.toggle("is-past", nextIdx > -1 && i < nextIdx);
+  }
+
+  if (nextIdx >= 0 && nodes[nextIdx] && elements.lyricsScroll) {
+    const container = elements.lyricsScroll;
+    const el = nodes[nextIdx];
+    const targetTop = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+    container.scrollTo({ top: Math.max(0, targetTop), behavior: forceScroll ? "auto" : "smooth" });
+  }
+}
+
+function toggleLyricsDrawer() {
+  if (!elements.lyricsDrawer || !elements.lyricsToggle || !elements.lyricsBody) return;
+  isLyricsOpen = !isLyricsOpen;
+  elements.lyricsDrawer.classList.toggle("is-open", isLyricsOpen);
+  elements.lyricsToggle.setAttribute("aria-expanded", String(isLyricsOpen));
+  elements.lyricsBody.setAttribute("aria-hidden", String(!isLyricsOpen));
+
+  if (isLyricsOpen) {
+    const track = getTrack();
+    const cur = track.demo ? getDemoTime() : (elements.audio.currentTime || 0);
+    const dur = track.demo ? 100 : (elements.audio.duration || 0);
+    syncLyricsHighlight(cur, dur, true);
+  }
 }
 
 async function playCurrent(retryCount = 0) {
@@ -978,6 +1203,7 @@ function updateRealClock(force = false) {
   if (!duration) return;
 
   elements.seek.value = String((currentTime / duration) * 1000);
+  syncLyricsHighlight(currentTime, duration);
 
   const renderedSecond = Math.floor(currentTime);
   if (force || renderedSecond !== lastRenderedSecond) {
@@ -995,6 +1221,7 @@ function updateDemoClock() {
   const time = getDemoTime();
 
   if (!isSeeking) elements.seek.value = String((time / duration) * 1000);
+  syncLyricsHighlight(time, duration);
 
   elements.currentTime.textContent = formatTime(time);
   elements.durationTime.textContent = formatTime(duration);
@@ -1361,6 +1588,61 @@ elements.mute?.addEventListener("click", () => toggleMute());
 elements.shuffle.addEventListener("click", () => {
   shuffle = !shuffle;
   elements.shuffle.classList.toggle("is-active", shuffle);
+  elements.shuffle.setAttribute("aria-pressed", String(shuffle));
+});
+
+elements.favoriteBtn?.addEventListener("click", toggleFavoriteCurrent);
+
+elements.tabAll?.addEventListener("click", () => {
+  if (libraryFilter === "all") return;
+  libraryFilter = "all";
+  elements.tabAll.classList.add("is-active");
+  elements.tabAll.setAttribute("aria-selected", "true");
+  elements.tabFavorites?.classList.remove("is-active");
+  elements.tabFavorites?.setAttribute("aria-selected", "false");
+  renderLibrary();
+});
+
+elements.tabFavorites?.addEventListener("click", () => {
+  if (libraryFilter === "favorites") return;
+  libraryFilter = "favorites";
+  elements.tabFavorites.classList.add("is-active");
+  elements.tabFavorites.setAttribute("aria-selected", "true");
+  elements.tabAll?.classList.remove("is-active");
+  elements.tabAll?.setAttribute("aria-selected", "false");
+  renderLibrary();
+});
+
+elements.lyricsToggle?.addEventListener("click", toggleLyricsDrawer);
+
+elements.lyricsLines?.addEventListener("click", (event) => {
+  const btn = event.target.closest("button.lyric-line");
+  if (!btn) return;
+  const idx = Number(btn.dataset.lyricIndex);
+  const line = parsedLyrics[idx];
+  if (!line || line.isSection) return;
+
+  const track = getTrack();
+  const dur = track.demo ? 100 : (elements.audio.duration || 0);
+  if (!dur) return;
+
+  let targetTime = 0;
+  if (line.isLrc) {
+    targetTime = line.time;
+  } else {
+    const singable = parsedLyrics.map((l, i) => (!l.isSection ? i : -1)).filter((i) => i >= 0);
+    const pos = singable.indexOf(idx);
+    if (pos < 0) return;
+    targetTime = (pos / singable.length) * dur;
+  }
+
+  if (track.demo) {
+    demoPausedAt = targetTime;
+    if (isPlaying) demoStartedAt = performance.now() / 1000 - demoPausedAt;
+  } else {
+    elements.audio.currentTime = Math.max(0, Math.min(dur, targetTime));
+  }
+  syncLyricsHighlight(targetTime, dur);
 });
 
 // ------------------------------------------------------------------

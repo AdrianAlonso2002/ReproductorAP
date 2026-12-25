@@ -20,7 +20,7 @@
   <link rel="apple-touch-icon" sizes="192x192" href="assets/reprod.png" />
   <link rel="apple-touch-icon" sizes="512x512" href="assets/reprod.png" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=13" />
+  <link rel="stylesheet" href="styles.css?v=14" />
 </head>
 
 <body>
@@ -43,6 +43,18 @@
         <span>Biblioteca</span>
         <strong id="songCount">0</strong>
       </div>
+      <div class="library-tabs" role="tablist" aria-label="Filtrar biblioteca">
+        <button id="tabAll" class="library-tab is-active" type="button" role="tab" aria-selected="true">
+          Todas
+        </button>
+        <button id="tabFavorites" class="library-tab" type="button" role="tab" aria-selected="false">
+          <svg class="tab-star-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2.5l2.9 5.88 6.49.94-4.7 4.58 1.11 6.47L12 17.3l-5.8 3.07 1.11-6.47-4.7-4.58 6.49-.94z" />
+          </svg>
+          <span>Favoritos</span>
+          <em id="favCount" class="tab-count">0</em>
+        </button>
+      </div>
       <div id="libraryList" class="library-list"></div>
     </aside>
 
@@ -52,6 +64,11 @@
           <p class="eyebrow">Reproductor</p>
           <h1>Reproductor AP</h1>
         </div>
+        <button id="favoriteButton" class="favorite-button" type="button" title="Añadir a favoritos" aria-label="Añadir a favoritos" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2.5l2.9 5.88 6.49.94-4.7 4.58 1.11 6.47L12 17.3l-5.8 3.07 1.11-6.47-4.7-4.58 6.49-.94z" />
+          </svg>
+        </button>
       </div>
 
       <div class="visual-area">
@@ -98,7 +115,16 @@
           </button>
         </div>
         <div class="sub-controls">
-          <button id="shuffleButton" class="text-toggle" type="button">Shuffle</button>
+          <button id="shuffleButton" class="text-toggle" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M16 3h5v5" />
+              <path d="M4 20 21 3" />
+              <path d="M21 16v5h-5" />
+              <path d="M15 15l6 6" />
+              <path d="M4 4l5 5" />
+            </svg>
+            <span>Aleatorio</span>
+          </button>
 
           <div class="volume-control" aria-label="Volumen">
             <button id="muteButton" class="mute-button" type="button" title="Silenciar" aria-label="Silenciar"
@@ -119,6 +145,27 @@
           </div>
         </div>
         <p id="statusText" class="status-text" role="status"></p>
+      </section>
+
+      <section id="lyricsDrawer" class="lyrics-drawer" aria-label="Letra de la canción">
+        <button id="lyricsToggle" class="lyrics-toggle" type="button" aria-expanded="false" aria-controls="lyricsBody">
+          <span class="lyrics-toggle-label">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M9 18V5l12-2v13" />
+              <circle cx="6" cy="18" r="3" />
+              <circle cx="18" cy="16" r="3" />
+            </svg>
+            <span>Letra</span>
+          </span>
+          <svg class="lyrics-chevron" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+        <div id="lyricsBody" class="lyrics-body" aria-hidden="true">
+          <div id="lyricsScroll" class="lyrics-scroll">
+            <div id="lyricsLines" class="lyrics-lines"></div>
+          </div>
+        </div>
       </section>
     </section>
 
@@ -146,10 +193,6 @@
             <dt>Descripción Larga:</dt>
             <dd id="detailDescription">Selecciona una cancion para ver su descripcion.</dd>
           </div>
-          <div>
-            <dt>Letra:</dt>
-            <dd id="detailLyrics">Sin letra.</dd>
-          </div>
         </dl>
       </div>
     </aside>
@@ -157,8 +200,8 @@
 
   <audio id="audioElement" preload="auto" playsinline webkit-playsinline></audio>
   <audio id="preloaderAudio" preload="auto" playsinline muted style="display:none"></audio>
-  <script src="tracks.js?v=13"></script>
-  <script src="script.js?v=13"></script>
+  <script src="tracks.js?v=14"></script>
+  <script src="script.js?v=14"></script>
 </body>
 
 </html>
