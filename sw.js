@@ -5,13 +5,13 @@
    - CANCIONES: NO se interceptan nunca (el navegador gestiona Range/streaming)
 */
 
-const CACHE_VERSION = "reprodap-v15";
+const CACHE_VERSION = "reprodap-v16";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=15",
-  "./script.js?v=15",
-  "./tracks.js?v=15",
+  "./styles.css?v=16",
+  "./script.js?v=16",
+  "./tracks.js?v=16",
   "./manifest.json",
   "./assets/reprod.png",
   "./assets/default-cover.png"

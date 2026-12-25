@@ -457,7 +457,11 @@ function loadTrackInternal(index, autoplay, { instantAccent = false } = {}) {
 
   if (autoplay) {
     isPlayRequested = true;
-    updatePlayState(true);
+    if ("mediaSession" in navigator) {
+      try {
+        navigator.mediaSession.playbackState = "playing";
+      } catch {}
+    }
   } else {
     isPlayRequested = false;
     updatePlayState(false);
@@ -704,6 +708,7 @@ async function playCurrent(retryCount = 0) {
     refreshMediaSessionHandlers();
   } catch (err) {
     isPlayPending = false;
+    isChangingTrack = false;
     console.warn("[playCurrent]", err?.name, err?.message);
 
     // Si el usuario pausó explícitamente mientras cargaba, respetamos su pausa
@@ -1473,14 +1478,12 @@ function getArtworkType(src) {
 // ------------------------------------------------------------------
 let preloadedSrc = "";
 function preloadNextTrack() {
+  // Eliminado el segundo <audio id="preloaderAudio">: en iOS con pantalla bloqueada
+  // creaba un segundo decodificador sobre la misma AVAudioSession y silenciaba el audio
+  // a partir de la 3.ª canción. Mantenemos un único <audio> principal para máxima estabilidad.
   const next = getTrack(getNextIndex());
   if (!next.src || next.src === preloadedSrc) return;
   preloadedSrc = next.src;
-
-  const preloader = document.getElementById("preloaderAudio");
-  if (preloader) {
-    preloader.src = next.src;
-  }
 }
 
 // ------------------------------------------------------------------
