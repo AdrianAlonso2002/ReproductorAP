@@ -51,12 +51,17 @@ def is_section_header(line: str) -> bool:
     return False
 
 
-def align_lyrics(raw_lyrics: str, segments: list[dict]) -> str:
+def strip_lrc_prefix(line: str) -> str:
+    return re.sub(r"^\s*\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]\s*", "", line).strip()
+
+
+def align_lyrics(raw_lyrics: str, segments: list[dict], duration: float = 0.0) -> str:
     """
-    Alinea las líneas originales de tracks.js con los segmentos/palabras detectados por Whisper.
-    Conserva el texto exacto original de cada línea.
+    Alineación en DOS PASADAS:
+    1) Busca anclas de alta confianza entre cada línea original y las palabras de Whisper.
+    2) Interpola suavemente las líneas sin ancla fiable entre los anclajes vecinos
+       (evita saltos gigantes como 00:34 -> 00:58 cuando el beat tapa la voz).
     """
-    # Extraer todas las palabras con su timestamp si están disponibles
     words = []
     for seg in segments:
         if seg.get("words"):
@@ -65,58 +70,123 @@ def align_lyrics(raw_lyrics: str, segments: list[dict]) -> str:
                 if nw:
                     words.append((nw, float(w["start"]), float(w["end"])))
         else:
-            for token in normalize(seg["text"]).split():
-                words.append((token, float(seg["start"]), float(seg["end"])))
+            tokens = normalize(seg["text"]).split()
+            if not tokens:
+                continue
+            seg_dur = max(0.2, float(seg["end"]) - float(seg["start"]))
+            step = seg_dur / len(tokens)
+            for idx, token in enumerate(tokens):
+                t0 = float(seg["start"]) + idx * step
+                words.append((token, t0, t0 + step))
 
-    raw_lines = [l.strip() for l in raw_lyrics.splitlines() if l.strip()]
-    if not raw_lines or not words:
-        # Fallback: devolver los segmentos directamente si no había texto o palabras
-        if segments:
-            return "\n".join(f"[{format_ts(s['start'])}] {s['text'].strip()}" for s in segments if s["text"].strip())
+    clean_lines = []
+    for l in raw_lyrics.splitlines():
+        s = strip_lrc_prefix(l)
+        if s and not is_section_header(s):
+            clean_lines.append(s)
+
+    if not clean_lines:
         return raw_lyrics
+    if not words:
+        dur = duration if duration > 0 else len(clean_lines) * 3.0
+        step = dur / len(clean_lines)
+        return "\n".join(f"[{format_ts(i * step)}] {line}" for i, line in enumerate(clean_lines))
 
+    # --- PASADA 1: búsqueda de anclas ---
+    n = len(clean_lines)
+    anchors: list[float | None] = [None] * n
     w_cursor = 0
     w_count = len(words)
-    aligned = []
-    last_time = 0.0
 
-    for line in raw_lines:
-        if is_section_header(line):
-            continue
-
+    for i, line in enumerate(clean_lines):
         line_tokens = normalize(line).split()
         if not line_tokens:
             continue
 
         target = " ".join(line_tokens)
         best_score = -1.0
+        best_raw = 0.0
         best_idx = w_cursor
 
-        # Ventana de búsqueda hacia adelante desde el cursor actual
-        max_start = min(w_count, w_cursor + max(18, len(line_tokens) * 5))
+        # Ventana más contenida para evitar saltar a un estribillo posterior
+        max_start = min(w_count, w_cursor + max(14, len(line_tokens) * 3))
         for start in range(w_cursor, max_start):
-            end = min(w_count, start + len(line_tokens) + 2)
+            end = min(w_count, start + len(line_tokens) + 1)
             cand = " ".join(words[k][0] for k in range(start, end))
-            score = difflib.SequenceMatcher(None, target, cand).ratio()
-            # Penalizar ligeramente saltos largos para mantener el orden
-            score -= (start - w_cursor) * 0.004
+            raw_ratio = difflib.SequenceMatcher(None, target, cand).ratio()
+            # Penalización suave por distancia del cursor
+            score = raw_ratio - (start - w_cursor) * 0.006
             if score > best_score:
                 best_score = score
+                best_raw = raw_ratio
                 best_idx = start
 
-        if best_score >= 0.35 and best_idx < w_count:
-            ts = max(last_time, words[best_idx][1])
-            last_time = ts
+        # Solo aceptamos como ancla real si el parecido es bueno (>= 0.52)
+        if best_raw >= 0.52 and best_idx < w_count:
+            anchors[i] = words[best_idx][1]
             w_cursor = min(w_count - 1, best_idx + max(1, len(line_tokens) - 1))
-            aligned.append(f"[{format_ts(ts)}] {line}")
-        else:
-            # Si no hay buen match, avanzamos suavemente
-            ts = words[min(w_count - 1, w_cursor)][1] if w_cursor < w_count else last_time + 2.5
-            ts = max(last_time, ts)
-            last_time = ts
-            aligned.append(f"[{format_ts(ts)}] {line}")
 
-    return "\n".join(aligned)
+    # --- PASADA 2: interpolación de huecos y suavizado ---
+    first_t = words[0][1]
+    last_t = words[-1][2] if words[-1][2] > first_t else (duration or first_t + n * 2.5)
+
+    # Asegurar monotonía estricta en anclas
+    prev_anchor = -1.0
+    for i in range(n):
+        if anchors[i] is not None:
+            if anchors[i] < prev_anchor:
+                anchors[i] = None
+            else:
+                prev_anchor = anchors[i]
+
+    # Rellenar extremos si faltan
+    first_idx = next((i for i, a in enumerate(anchors) if a is not None), None)
+    if first_idx is None:
+        step = max(1.0, (last_t - first_t) / n)
+        return "\n".join(f"[{format_ts(first_t + i * step)}] {line}" for i, line in enumerate(clean_lines))
+
+    # Interpolar entre pares de anclas conocidas
+    known = [i for i, a in enumerate(anchors) if a is not None]
+    times = list(anchors)
+
+    # Antes del primer ancla
+    fi = known[0]
+    if fi > 0:
+        span = max(0.0, times[fi] - first_t)
+        est_start = max(0.0, times[fi] - min(span, fi * 3.0))
+        step = (times[fi] - est_start) / fi if fi else 0
+        for i in range(fi):
+            times[i] = est_start + i * step
+
+    # Entre anclas
+    for a_idx, b_idx in zip(known, known[1:]):
+        gap = b_idx - a_idx
+        if gap > 1:
+            t0, t1 = times[a_idx], times[b_idx]
+            step = (t1 - t0) / gap
+            for k in range(1, gap):
+                times[a_idx + k] = t0 + k * step
+
+    # Después del último ancla
+    li = known[-1]
+    if li < n - 1:
+        rem = (n - 1) - li
+        span = max(rem * 2.0, last_t - times[li])
+        step = min(4.5, span / rem)
+        for k in range(1, rem + 1):
+            times[li + k] = times[li] + k * step
+
+    # Evitar tiempos exactamente iguales en líneas seguidas
+    out = []
+    prev_t = -1.0
+    for i, line in enumerate(clean_lines):
+        t = max(0.0, float(times[i]))
+        if t <= prev_t:
+            t = prev_t + 0.35
+        prev_t = t
+        out.append(f"[{format_ts(t)}] {line}")
+
+    return "\n".join(out)
 
 
 def find_track_blocks(js_text: str) -> list[tuple[int, int, str, str]]:
@@ -198,11 +268,14 @@ def main():
     for i, (start, end, src, lyrics) in enumerate(to_process, 1):
         print(f"[{i}/{len(to_process)}] Analizando {src}...")
         mp3_path = str(ROOT / src)
-        segments_gen, _info = model.transcribe(
+        clean_prompt = " ".join(strip_lrc_prefix(l) for l in lyrics.splitlines()[:8] if l.strip())[:220]
+        segments_gen, info = model.transcribe(
             mp3_path,
             language=args.language,
             word_timestamps=True,
-            vad_filter=True,
+            vad_filter=False,
+            condition_on_previous_text=False,
+            initial_prompt=clean_prompt or None,
         )
         segments = []
         for s in segments_gen:
@@ -213,7 +286,8 @@ def main():
                 "words": [{"word": w.word, "start": w.start, "end": w.end} for w in (s.words or [])],
             })
 
-        synced = align_lyrics(lyrics, segments)
+        duration = getattr(info, "duration", 0.0) or 0.0
+        synced = align_lyrics(lyrics, segments, duration=duration)
         replacements.append((start, end, synced))
         print(f"    -> {len(synced.splitlines())} líneas sincronizadas.")
 
