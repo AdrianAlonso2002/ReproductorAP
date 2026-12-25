@@ -633,8 +633,13 @@ function syncLyricsHighlight(currentTime, duration, forceScroll = false) {
   if (nextIdx >= 0 && nodes[nextIdx] && elements.lyricsScroll) {
     const container = elements.lyricsScroll;
     const el = nodes[nextIdx];
-    const targetTop = el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
-    container.scrollTo({ top: Math.max(0, targetTop), behavior: forceScroll ? "auto" : "smooth" });
+    const containerRect = container.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (containerRect.height > 0) {
+      const delta = (elRect.top + elRect.height / 2) - (containerRect.top + containerRect.height / 2);
+      const targetTop = Math.max(0, container.scrollTop + delta);
+      container.scrollTo({ top: targetTop, behavior: forceScroll ? "auto" : "smooth" });
+    }
   }
 }
 
@@ -646,10 +651,15 @@ function toggleLyricsDrawer() {
   elements.lyricsBody.setAttribute("aria-hidden", String(!isLyricsOpen));
 
   if (isLyricsOpen) {
-    const track = getTrack();
-    const cur = track.demo ? getDemoTime() : (elements.audio.currentTime || 0);
-    const dur = track.demo ? 100 : (elements.audio.duration || 0);
-    syncLyricsHighlight(cur, dur, true);
+    const syncNow = (instant) => {
+      if (!isLyricsOpen) return;
+      const track = getTrack();
+      const cur = track.demo ? getDemoTime() : (elements.audio.currentTime || 0);
+      const dur = track.demo ? 100 : (elements.audio.duration || 0);
+      syncLyricsHighlight(cur, dur, instant);
+    };
+    requestAnimationFrame(() => syncNow(true));
+    setTimeout(() => syncNow(false), 320);
   }
 }
 
@@ -755,6 +765,17 @@ function updatePlayState(nextState) {
   }
 }
 
+function getActiveQueueIndices() {
+  if (libraryFilter === "favorites") {
+    const favIndices = [];
+    for (let i = 0; i < playlist.length; i += 1) {
+      if (isFavorite(normalizeTrack(playlist[i], i))) favIndices.push(i);
+    }
+    if (favIndices.length > 0) return favIndices;
+  }
+  return playlist.map((_, i) => i);
+}
+
 function nextTrack(autoplay = isPlaying, instant = false) {
   const shouldAutoplay = typeof autoplay === "boolean" ? autoplay : isPlaying;
   loadTrack(getNextIndex(), shouldAutoplay, { instant: instant || document.hidden });
@@ -762,18 +783,45 @@ function nextTrack(autoplay = isPlaying, instant = false) {
 
 function previousTrack(autoplay = isPlaying, instant = false) {
   const shouldAutoplay = typeof autoplay === "boolean" ? autoplay : isPlaying;
-  loadTrack(currentIndex - 1, shouldAutoplay, { instant: instant || document.hidden });
+  loadTrack(getPreviousIndex(), shouldAutoplay, { instant: instant || document.hidden });
 }
 
 function getNextIndex() {
   if (!playlist.length) return 0;
-  if (!shuffle || playlist.length === 1) return currentIndex + 1;
+  const queue = getActiveQueueIndices();
+  if (!queue.length) return 0;
+  if (queue.length === 1) return queue[0];
 
-  let nextIndex = currentIndex;
-  while (nextIndex === currentIndex) {
-    nextIndex = Math.floor(Math.random() * playlist.length);
+  const pos = queue.indexOf(currentIndex);
+
+  if (!shuffle) {
+    return pos >= 0 ? queue[(pos + 1) % queue.length] : queue[0];
   }
-  return nextIndex;
+
+  let candidate = currentIndex;
+  while (candidate === currentIndex) {
+    candidate = queue[Math.floor(Math.random() * queue.length)];
+  }
+  return candidate;
+}
+
+function getPreviousIndex() {
+  if (!playlist.length) return 0;
+  const queue = getActiveQueueIndices();
+  if (!queue.length) return 0;
+  if (queue.length === 1) return queue[0];
+
+  const pos = queue.indexOf(currentIndex);
+
+  if (!shuffle) {
+    return pos >= 0 ? queue[(pos - 1 + queue.length) % queue.length] : queue[queue.length - 1];
+  }
+
+  let candidate = currentIndex;
+  while (candidate === currentIndex) {
+    candidate = queue[Math.floor(Math.random() * queue.length)];
+  }
+  return candidate;
 }
 
 function wrapIndex(index) {
